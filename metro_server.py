@@ -94,9 +94,9 @@ def find_nearby_stops(latitude: float, longitude: float,
 
 @mcp.tool()
 def find_place(query: str) -> dict:
-    """Look up a street address (e.g. '2607 Victory Parkway') or an area like 'UC campus'.
-    Returns a coordinate `point` and the nearest Metro stops. Then call plan_journey with
-    destination = point, destination_name = name, max_walk_m = max_walk_m."""
+    """Look up a street address ('2607 Victory Parkway'), an area ('UC campus') or a group of
+    stops ('Government Square'). Returns a coordinate `point`, a `name` and `max_walk_m`;
+    pass them to plan_journey for the origin or destination."""
     try:
         return metro.find_place(query)
     except ValueError as e:
@@ -107,17 +107,21 @@ def find_place(query: str) -> dict:
 def plan_journey(origin: str, destination: str, leave_in_minutes: int = 0,
                  max_walk_m: int = 700, limit: int = 3, route: Optional[str] = None,
                  origin_name: Optional[str] = None,
-                 destination_name: Optional[str] = None) -> dict:
+                 destination_name: Optional[str] = None,
+                 origin_walk_m: Optional[int] = None,
+                 destination_walk_m: Optional[int] = None) -> dict:
     """Door-to-door trip like a transit app: walking, buses and at most one transfer,
-    with a time for every step. origin and destination: each a stop_id from
-    find_stops OR 'latitude,longitude' (the user's shared location, or `point` from
-    find_place). origin_name / destination_name: labels for coordinate points.
+    with a time for every step. origin and destination: each the user's own words for a place
+    ("Government Square", "UC campus", "2607 Victory Parkway", "Ludlow and Ormond"), a stop_id,
+    or 'latitude,longitude' (the user's shared location). origin_name / destination_name: labels for coordinate points.
+    origin_walk_m / destination_walk_m: walking radius at each end (from find_place).
     leave_in_minutes: 0 = leave now. max_walk_m: walking allowed at each end.
     route: optional route number(s) the trip must use, e.g. '17' or '17,31'.
     The finished answer is in `text` and is shown to the user directly."""
     try:
         res = metro.plan_journey(origin, destination, leave_in_minutes, max_walk_m, limit, route,
-                                 origin_name, destination_name)
+                                 origin_name, destination_name,
+                                 origin_walk_m, destination_walk_m)
     except ValueError as e:
         raise ToolError(str(e))
     res["text"] = metro.format_journey(res)

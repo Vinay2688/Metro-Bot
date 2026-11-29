@@ -421,6 +421,45 @@ def _geocode(address):
     return name, lat, lon
 
 
+_ABBR = {"avenue": "ave", "street": "st", "drive": "dr", "road": "rd", "parkway": "pkwy",
+         "boulevard": "blvd", "govt": "government", "gov": "government", "sq": "square",
+         "center": "ctr", "centre": "ctr", "mlk": "martin"}
+_DROP_TAIL = {"area", "shelter", "bay", "stop", "gate"}
+
+
+_FILLER = {"and", "at", "the", "of", "to", "from", "near"}
+
+
+def _tok(text):
+    words = [_ABBR.get(w, w) for w in re.sub(r"[^a-z0-9 ]", " ", str(text).lower()).split()]
+    return [w for w in words if w not in _FILLER] or words
+
+
+def _stop_area(query):
+    """If the words name a group of stops that sit together (Government Square, Ludlow & Ormond),
+    return (name, lat, lon); otherwise None."""
+    words = _tok(query)
+    if not words or words[0][0].isdigit():
+        return None
+    hits = [sid for sid in STOP_POINTS if sid in STOPS and set(words) <= set(_tok(STOPS[sid]))]
+    if not hits or len(hits) > 14:
+        return None
+    lat = sum(STOP_POINTS[h][0] for h in hits) / len(hits)
+    lon = sum(STOP_POINTS[h][1] for h in hits) / len(hits)
+    if max(_distance_m(lat, lon, *STOP_POINTS[h]) for h in hits) > 250:
+        return None
+    names = [_nice(STOPS[h]).split() for h in hits]
+    common = []
+    for parts in zip(*names):
+        if len(set(parts)) != 1:
+            break
+        common.append(parts[0])
+    while common and (common[-1].lower() in _DROP_TAIL or len(common[-1]) == 1):
+        common.pop()
+    name = " ".join(common) if len(common) >= 2 else _nice(STOPS[hits[0]])
+    return name, lat, lon
+
+
 def find_place(query):
     """Turn a place name (UC campus) or a street address into coordinates plus the
     nearest Metro stops, ready to pass to plan_journey."""
@@ -430,16 +469,22 @@ def find_place(query):
             lat, lon, walk, kind = p["lat"], p["lon"], p["max_walk_m"], "area"
             break
     else:
-        name, lat, lon = _geocode(str(query))
-        walk, kind = 800, "address"
+        area = _stop_area(query)
+        if area:
+            name, lat, lon = area
+            walk, kind = 350, "stop area"
+        else:
+            name, lat, lon = _geocode(str(query))
+            walk, kind = 800, "address"
     near = _stops_near_point(lat, lon, 1500, cap=4)
     return {
         "name": name, "kind": kind,
         "point": f"{lat:.5f},{lon:.5f}", "max_walk_m": walk,
         "nearest_stops": [{"stop_id": sid, "name": _nice(STOPS[sid]), "meters": round(d)}
                           for sid, d in near.items()],
-        "next_step": "Call plan_journey with destination = point, destination_name = name, "
-                     "max_walk_m = max_walk_m.",
+        "next_step": "Call plan_journey using point as origin or destination, name as "
+                     "origin_name or destination_name, and max_walk_m as origin_walk_m or "
+                     "destination_walk_m.",
     }
 
 
@@ -488,8 +533,26 @@ def _walk_leg(frm, to, d_m):
             "minutes": max(1, round(_walk_s(d_m) / 60)), "meters": _walk_m(d_m)}
 
 
+def _resolve_point(value, label):
+    """stop_id, 'latitude,longitude', or a place name / street address ->
+    (lat, lon, name, walk radius or None, is_stop)."""
+    v = str(value).strip()
+    if v in STOPS and v in STOP_POINTS:
+        lat, lon = STOP_POINTS[v]
+        return lat, lon, STOPS[v], None, True
+    if re.fullmatch(r"\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*", v):
+        lat, lon, _ = _parse_point(v, label)
+        return lat, lon, None, None, False
+    if not v:
+        raise ValueError(f"{label} is empty.")
+    place = find_place(v)                      # stop areas, UC campus, street addresses
+    lat, lon = (float(x) for x in place["point"].split(","))
+    return lat, lon, place["name"], place["max_walk_m"], False
+
+
 def plan_journey(origin, destination, leave_in_minutes=0, max_walk_m=700, limit=3, route=None,
-                 origin_name=None, destination_name=None):
+                 origin_name=None, destination_name=None,
+                 origin_walk_m=None, destination_walk_m=None):
     """Door-to-door trip: walk, bus, optional one transfer, walk. Earliest arrival first.
     route: optional route number; only itineraries that use it are returned."""
     route_ids = None
@@ -498,14 +561,15 @@ def plan_journey(origin, destination, leave_in_minutes=0, max_walk_m=700, limit=
         for r in str(route).replace(" and ", ",").split(","):
             if r.strip():
                 route_ids |= _route_ids(r)
-    o_lat, o_lon, o_name = _parse_point(origin, "origin")
-    d_lat, d_lon, d_name = _parse_point(destination, "destination")
-    to_is_stop = d_name is not None
+    o_lat, o_lon, o_name, o_auto, _ = _resolve_point(origin, "origin")
+    d_lat, d_lon, d_name, d_auto, to_is_stop = _resolve_point(destination, "destination")
     if o_name is None and origin_name:
         o_name = str(origin_name).strip()[:80]
     if d_name is None and destination_name:
         d_name = str(destination_name).strip()[:80]
     max_walk_m = max(100, min(int(max_walk_m), 1500))
+    o_walk = max(100, min(int(origin_walk_m or o_auto or max_walk_m), 1500))
+    d_walk = max(100, min(int(destination_walk_m or d_auto or max_walk_m), 1500))
     leave_in_minutes = max(0, min(int(leave_in_minutes), 180))
     limit = max(1, min(int(limit), 5))
     if _distance_m(o_lat, o_lon, d_lat, d_lon) < 150:
@@ -515,8 +579,8 @@ def plan_journey(origin, destination, leave_in_minutes=0, max_walk_m=700, limit=
     midnight_epoch = datetime(now.year, now.month, now.day, tzinfo=_TZ).timestamp()
     t0 = now.hour * 3600 + now.minute * 60 + now.second + leave_in_minutes * 60
 
-    access = _stops_near_point(o_lat, o_lon, max_walk_m, cap=40)
-    egress = _stops_near_point(d_lat, d_lon, max_walk_m, cap=80)
+    access = _stops_near_point(o_lat, o_lon, o_walk, cap=40)
+    egress = _stops_near_point(d_lat, d_lon, d_walk, cap=80)
     if not access:
         raise ValueError("No Metro stops within walking distance of the origin.")
     if not egress:
@@ -613,12 +677,22 @@ def plan_journey(origin, destination, leave_in_minutes=0, max_walk_m=700, limit=
             return total, 0, walk
         return total, 1, walk + _walk_s(tr[1]) + _walk_s(egress[tr[6]])
 
-    # Drop an option when another is no worse on transfers, arrives at most 2 minutes
-    # later, and walks at most 2 minutes more (an extra transfer must buy something real).
+    # Keep real alternatives (a different route that arrives a bit later), but drop
+    #  - near-duplicates: arrive within 2 min of a better option, no fewer transfers, no less walking
+    #  - pointless transfers: more transfers than a better option, no earlier, no less walking
+    #  - anything arriving more than 25 min after the best option
     ranked, kept_metrics = [], []
     for c in ordered:
         m = metrics(c)
-        if any(k[0] <= m[0] + 120 and k[1] <= m[1] and k[2] <= m[2] + 120 for k in kept_metrics):
+        if kept_metrics and m[0] > kept_metrics[0][0] + 1500:
+            continue
+        dup = False
+        for k in kept_metrics:
+            if k[0] <= m[0] + 120 and k[1] <= m[1] and k[2] <= m[2] + 120 and m[0] - k[0] <= 120:
+                dup = True
+            if m[1] > k[1] and m[0] >= k[0] and k[2] <= m[2] + 120:
+                dup = True
+        if dup:
             continue
         ranked.append(c)
         kept_metrics.append(m)
