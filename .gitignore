@@ -6,3 +6,4 @@ gtfs/
 audit.log
 scratch/
 .vscode/
+backup/

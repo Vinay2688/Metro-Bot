@@ -3,3 +3,6 @@ openai
 python-dotenv
 requests
 gtfs-realtime-bindings
+fastapi
+uvicorn
+tzdata
