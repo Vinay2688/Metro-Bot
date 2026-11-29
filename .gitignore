@@ -7,3 +7,5 @@ audit.log
 scratch/
 .vscode/
 backup/
+
+eval_results.json
