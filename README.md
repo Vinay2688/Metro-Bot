@@ -2,7 +2,7 @@
 
 A chatbot for Cincinnati Metro buses. Ask it in plain English (typed or spoken) and it answers from live transit data: next buses, where a route goes, stops near you, service alerts, and door-to-door trips with transfers to any Cincinnati address or the UC campus.
 
-![Metro-Bot](docs/screenshot.png)
+![Metro-Bot](docs/Screenshot.png)
 
 ## What it does
 
